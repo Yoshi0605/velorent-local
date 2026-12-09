@@ -1,0 +1,560 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type {
+  AppNotification,
+  BootstrapResponse,
+  PaymentMethod,
+  PaymentStatus,
+  Reservation,
+  ReservationStatus,
+  User,
+  Vehicle,
+} from '../types';
+import {
+  clearLegacyClientStorage,
+  createEmptyDB,
+} from '../store/velorentStore';
+import {
+  ApiRequestError,
+  apiAdminUpdateCustomer,
+  apiChangePassword,
+  apiCreateReservation,
+  apiDeleteVehicle,
+  apiFetchBootstrap,
+  apiLogin,
+  apiLogout,
+  apiMarkNotificationRead,
+  apiResetRecords,
+  apiSaveVehicle,
+  apiSignup,
+  apiSubmitFeedback,
+  apiSubmitPayment,
+  apiToggleVehicleAvailability,
+  apiUpdatePaymentStatus,
+  apiUpdateProfile,
+  apiUpdateReservationStatus,
+} from '../services/apiClient';
+
+function createInitialState(): BootstrapResponse {
+  return {
+    ...createEmptyDB(),
+    user: null,
+    hasAdmin: false,
+    requiresInviteForAdminSignup: false,
+    availabilitySlots: [],
+  };
+}
+
+export function useVeloRentController(onNavigateHome: () => void) {
+  const [state, setState] = useState<BootstrapResponse>(createInitialState);
+  const [appReady, setAppReady] = useState(false);
+  const [popupNotification, setPopupNotification] = useState<AppNotification | null>(null);
+  const [liveNotice, setLiveNotice] = useState<{
+    type: string;
+    summary: string;
+    at: string;
+  } | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const seenNotifIdsRef = useRef<Set<string>>(new Set());
+  const baselineCapturedRef = useRef(false);
+  const lastUserIdRef = useRef<number | null>(null);
+  const syncChannelRef = useRef<BroadcastChannel | null>(null);
+
+  const notifyOtherTabs = useCallback(() => {
+    try {
+      syncChannelRef.current?.postMessage({ type: 'sync', at: Date.now() });
+    } catch {
+      // ignore BroadcastChannel failures
+    }
+  }, []);
+
+  const syncBootstrap = useCallback(async (broadcast = false): Promise<BootstrapResponse | null> => {
+    try {
+      const next = await apiFetchBootstrap();
+      setState(next);
+      if (broadcast) {
+        notifyOtherTabs();
+      }
+
+      const nextUserId = next.user?.id ?? null;
+      if (nextUserId !== lastUserIdRef.current) {
+        lastUserIdRef.current = nextUserId;
+        baselineCapturedRef.current = false;
+        seenNotifIdsRef.current = new Set();
+        if (!nextUserId) {
+          setPopupNotification(null);
+        }
+      }
+
+      if (next.user) {
+        if (!baselineCapturedRef.current) {
+          baselineCapturedRef.current = true;
+          next.notifications.forEach((n) => seenNotifIdsRef.current.add(n.id));
+          const latestUnread = next.notifications.find((n) => !n.read) ?? null;
+          if (latestUnread) {
+            setPopupNotification(latestUnread);
+          }
+        } else {
+          const newlyArrived = next.notifications.find(
+            (n) => !n.read && !seenNotifIdsRef.current.has(n.id),
+          );
+          next.notifications.forEach((n) => seenNotifIdsRef.current.add(n.id));
+          if (newlyArrived) {
+            setPopupNotification(newlyArrived);
+          }
+        }
+      }
+
+      return next;
+    } catch {
+      return null;
+    } finally {
+      setAppReady(true);
+    }
+  }, [notifyOtherTabs]);
+
+  useEffect(() => {
+    clearLegacyClientStorage();
+    void syncBootstrap();
+
+    if (typeof BroadcastChannel !== 'undefined') {
+      const channel = new BroadcastChannel('velorent-live-sync');
+      syncChannelRef.current = channel;
+      channel.onmessage = () => {
+        void syncBootstrap(false);
+      };
+    }
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void syncBootstrap();
+      }
+    }, 5000);
+
+    const onFocus = () => {
+      void syncBootstrap();
+    };
+    window.addEventListener('focus', onFocus);
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', onFocus);
+      syncChannelRef.current?.close();
+      syncChannelRef.current = null;
+    };
+  }, [syncBootstrap]);
+
+  const calendarReservations = useMemo<Reservation[]>(() => {
+    const byId = new Map<number, Reservation>();
+    state.availabilitySlots.forEach((slot) => {
+      byId.set(slot.id, {
+        id: slot.id,
+        userId: 0,
+        vehicleId: slot.vehicleId,
+        start: slot.start,
+        end: slot.end,
+        pickupHub: '',
+        withDriver: false,
+        driverFeeTotal: 0,
+        status: slot.status,
+        total: 0,
+        note: '',
+        createdAt: '',
+      });
+    });
+    state.reservations.forEach((r) => {
+      byId.set(r.id, r);
+    });
+    return Array.from(byId.values());
+  }, [state.availabilitySlots, state.reservations]);
+
+  const visibleNotifications = useMemo(() => {
+    if (!state.user) return [];
+    return state.notifications
+      .slice()
+      .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+  }, [state.notifications, state.user]);
+
+  const reportError = useCallback((err: unknown, fallback: string) => {
+    const msg = err instanceof Error && err.message ? err.message : fallback;
+    setActionError(msg);
+  }, []);
+
+  const handleLogin = useCallback(
+    async (email: string, password: string, rememberMe = true): Promise<User> => {
+      setActionError(null);
+      const result = await apiLogin(email, password, rememberMe);
+      await syncBootstrap(true);
+      return result.user;
+    },
+    [syncBootstrap],
+  );
+
+  const handleSignup = useCallback(
+    async (payload: {
+      first: string;
+      last: string;
+      email: string;
+      phone: string;
+      license: string;
+      licenseExpiry?: string;
+      licenseFileName?: string;
+      licenseDataUrl?: string;
+      password: string;
+      role?: 'customer' | 'admin';
+      inviteCode?: string;
+    }): Promise<User> => {
+      setActionError(null);
+      const result = await apiSignup(payload);
+      await syncBootstrap(true);
+      return result.user;
+    },
+    [syncBootstrap],
+  );
+
+  const handleLogout = useCallback(async () => {
+    setActionError(null);
+    await apiLogout();
+    setPopupNotification(null);
+    setLiveNotice(null);
+    await syncBootstrap(true);
+    onNavigateHome();
+  }, [onNavigateHome, syncBootstrap]);
+
+  const handleMarkNotificationRead = useCallback(
+    async (notifId: string) => {
+      setState((prev) => ({
+        ...prev,
+        notifications: prev.notifications.map((n) =>
+          n.id === notifId ? { ...n, read: true } : n,
+        ),
+      }));
+      try {
+        await apiMarkNotificationRead({ id: notifId });
+      } catch {
+        // non-fatal
+      }
+    },
+    [],
+  );
+
+  const handleMarkAllNotificationsRead = useCallback(async () => {
+    setState((prev) => ({
+      ...prev,
+      notifications: prev.notifications.map((n) => ({ ...n, read: true })),
+    }));
+    try {
+      await apiMarkNotificationRead({ markAll: true });
+    } catch {
+      // non-fatal
+    }
+  }, []);
+
+  const handleCreateReservation = useCallback(
+    async (payload: {
+      vehicleId: number;
+      start: string;
+      end: string;
+      pickupHub: string;
+      withDriver: boolean;
+      note: string;
+    }): Promise<Reservation> => {
+      setActionError(null);
+      const { reservation } = await apiCreateReservation(payload);
+      await syncBootstrap(true);
+      return reservation;
+    },
+    [syncBootstrap],
+  );
+
+  const handleSubmitPayment = useCallback(
+    async (payload: {
+      resId: number;
+      method: PaymentMethod;
+      accountName: string;
+      accountNumber: string;
+      ref: string;
+      proofName?: string;
+      proofDataUrl?: string;
+    }) => {
+      setActionError(null);
+      await apiSubmitPayment(payload);
+      await syncBootstrap(true);
+    },
+    [syncBootstrap],
+  );
+
+  const handleCancelReservation = useCallback(
+    async (resId: number) => {
+      setActionError(null);
+      try {
+        await apiUpdateReservationStatus({ id: resId, status: 'Cancelled' });
+        await syncBootstrap(true);
+      } catch (err) {
+        reportError(err, 'Unable to cancel reservation.');
+      }
+    },
+    [reportError, syncBootstrap],
+  );
+
+  const handleSubmitFeedback = useCallback(
+    async (payload: {
+      reservationId: number;
+      vehicleId: number;
+      rating: number;
+      driverRating?: number;
+      comment: string;
+      withDriver: boolean;
+    }) => {
+      setActionError(null);
+      try {
+        await apiSubmitFeedback({
+          reservationId: payload.reservationId,
+          rating: payload.rating,
+          driverRating: payload.driverRating,
+          comment: payload.comment,
+        });
+        await syncBootstrap(true);
+      } catch (err) {
+        reportError(err, 'Unable to submit review.');
+      }
+    },
+    [reportError, syncBootstrap],
+  );
+
+  const handleUpdateProfile = useCallback(
+    async (updates: {
+      first: string;
+      last: string;
+      phone: string;
+      license: string;
+      licenseExpiry?: string;
+      licenseFileName?: string;
+      licenseDataUrl?: string;
+      licenseStatus?: 'Verified' | 'Pending' | 'Not uploaded';
+      dob?: string;
+      address?: string;
+    }) => {
+      setActionError(null);
+      try {
+        await apiUpdateProfile(updates);
+        await syncBootstrap(true);
+      } catch (err) {
+        reportError(err, 'Unable to update profile.');
+      }
+    },
+    [reportError, syncBootstrap],
+  );
+
+  const handleChangePassword = useCallback(
+    async (currentPw: string, newPw: string): Promise<boolean> => {
+      setActionError(null);
+      try {
+        await apiChangePassword(currentPw, newPw);
+        return true;
+      } catch (err) {
+        if (err instanceof ApiRequestError && err.status === 401) {
+          return false;
+        }
+        reportError(err, 'Unable to change password.');
+        return false;
+      }
+    },
+    [reportError],
+  );
+
+  const handleSaveVehicle = useCallback(
+    async (v: Omit<Vehicle, 'id'> & { id?: number }) => {
+      setActionError(null);
+      try {
+        const { vehicle } = await apiSaveVehicle(v);
+        setLiveNotice({
+          type: 'vehicle',
+          summary: `${vehicle.brand} ${vehicle.model} saved and synced.`,
+          at: new Date().toLocaleTimeString(),
+        });
+        await syncBootstrap(true);
+      } catch (err) {
+        reportError(err, 'Unable to save vehicle listing.');
+      }
+    },
+    [reportError, syncBootstrap],
+  );
+
+  const handleDeleteVehicle = useCallback(
+    async (vehicleId: number) => {
+      setActionError(null);
+      try {
+        await apiDeleteVehicle(vehicleId);
+        await syncBootstrap(true);
+      } catch (err) {
+        reportError(err, 'Unable to delete vehicle.');
+      }
+    },
+    [reportError, syncBootstrap],
+  );
+
+  const handleToggleVehicleAvailability = useCallback(
+    async (vehicleId: number) => {
+      setActionError(null);
+      try {
+        await apiToggleVehicleAvailability(vehicleId);
+        await syncBootstrap(true);
+      } catch (err) {
+        reportError(err, 'Unable to toggle vehicle availability.');
+      }
+    },
+    [reportError, syncBootstrap],
+  );
+
+  const handleUpdateReservationStatus = useCallback(
+    async (
+      resId: number,
+      status: ReservationStatus,
+      adminNote?: string,
+      rejectionReason?: string,
+    ) => {
+      setActionError(null);
+      try {
+        await apiUpdateReservationStatus({
+          id: resId,
+          status,
+          adminNote,
+          rejectionReason,
+        });
+        await syncBootstrap(true);
+      } catch (err) {
+        reportError(err, 'Unable to update reservation status.');
+      }
+    },
+    [reportError, syncBootstrap],
+  );
+
+  const handleUpdatePaymentStatus = useCallback(
+    async (
+      paymentId: number,
+      status: PaymentStatus,
+      rejectionReason?: string,
+    ) => {
+      if (status !== 'Verified' && status !== 'Rejected') return;
+      setActionError(null);
+      try {
+        await apiUpdatePaymentStatus({
+          id: paymentId,
+          status,
+          rejectionReason,
+        });
+        await syncBootstrap(true);
+      } catch (err) {
+        reportError(err, 'Unable to update payment status.');
+      }
+    },
+    [reportError, syncBootstrap],
+  );
+
+  const handleUpdateCustomerBan = useCallback(
+    async (
+      userId: number,
+      banned: boolean,
+      banReason?: string,
+      banRemarks?: string,
+    ) => {
+      setActionError(null);
+      try {
+        await apiAdminUpdateCustomer({
+          action: 'ban',
+          userId,
+          banned,
+          banReason,
+          banRemarks,
+        });
+        await syncBootstrap(true);
+      } catch (err) {
+        reportError(err, 'Unable to update customer access.');
+      }
+    },
+    [reportError, syncBootstrap],
+  );
+
+  const handleUpdateUserRole = useCallback(
+    async (userId: number, role: 'admin' | 'customer') => {
+      setActionError(null);
+      try {
+        await apiAdminUpdateCustomer({ action: 'role', userId, role });
+        await syncBootstrap(true);
+      } catch (err) {
+        reportError(err, 'Unable to update user role.');
+      }
+    },
+    [reportError, syncBootstrap],
+  );
+
+  const handleVerifyCustomerLicense = useCallback(
+    async (userId: number, status: 'Verified' | 'Pending') => {
+      setActionError(null);
+      try {
+        await apiAdminUpdateCustomer({
+          action: 'verify_license',
+          userId,
+          status,
+        });
+        await syncBootstrap(true);
+      } catch (err) {
+        reportError(err, 'Unable to verify customer license.');
+      }
+    },
+    [reportError, syncBootstrap],
+  );
+
+  const handleResetBookingsAndCalendar = useCallback(async () => {
+    setActionError(null);
+    const result = await apiResetRecords('bookings');
+    await syncBootstrap(true);
+    return result;
+  }, [syncBootstrap]);
+
+  const handleResetAllRecords = useCallback(async () => {
+    setActionError(null);
+    const result = await apiResetRecords('all');
+    await syncBootstrap(true);
+    return result;
+  }, [syncBootstrap]);
+
+  return {
+    appReady,
+    db: state,
+    currentUser: state.user,
+    hasAdmin: state.hasAdmin,
+    requiresInviteForAdminSignup: state.requiresInviteForAdminSignup,
+    availabilitySlots: state.availabilitySlots,
+    calendarReservations,
+    visibleNotifications,
+    popupNotification,
+    setPopupNotification,
+    liveNotice,
+    setLiveNotice,
+    actionError,
+    setActionError,
+    handleLogin,
+    handleSignup,
+    handleLogout,
+    handleMarkNotificationRead,
+    handleMarkAllNotificationsRead,
+    handleCreateReservation,
+    handleSubmitPayment,
+    handleCancelReservation,
+    handleSubmitFeedback,
+    handleUpdateProfile,
+    handleChangePassword,
+    handleSaveVehicle,
+    handleDeleteVehicle,
+    handleToggleVehicleAvailability,
+    handleUpdateReservationStatus,
+    handleUpdatePaymentStatus,
+    handleUpdateCustomerBan,
+    handleUpdateUserRole,
+    handleVerifyCustomerLicense,
+    handleResetBookingsAndCalendar,
+    handleResetAllRecords,
+  };
+}
