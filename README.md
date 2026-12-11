@@ -1,32 +1,24 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# VeloRent
 
-# Run and deploy your AI Studio app
+Metro Manila peer-to-peer vehicle rental platform with real-time availability, optional driver booking, payment proof verification, and owner portal management.
 
-This contains everything you need to run your app locally.
+## Run Locally (Zero-Config SQLite)
 
-View your app in AI Studio: https://ai.studio/apps/6ba7ad5f-9285-4f69-821c-f6c280e5e25f
-
-## Run Locally (with XAMPP MySQL & Live Sync)
-
-**Prerequisites:** Node.js 22+ and XAMPP (for local MySQL/MariaDB)
-
-1. Start **MySQL** in the XAMPP Control Panel (`127.0.0.1:3306`).
-2. Install dependencies:
-   `npm install`
-3. Create a `.env` file (copy `.env.example`) and enable the XAMPP MySQL block:
-   ```env
-   MYSQL_HOST=127.0.0.1
-   MYSQL_PORT=3306
-   MYSQL_USER=root
-   MYSQL_PASSWORD=
-   MYSQL_DATABASE=velorent
+1. Install dependencies:
+   ```bash
+   npm install
    ```
-   *(The `velorent` database and all tables are created automatically on startup. Leave `MYSQL_*` and `TIDB_*` unset if you want the built-in SQLite local store instead.)*
-4. Run in development mode (`http://localhost:3000`):
-   `npm run dev`
-5. Or build and run the production bundle (`http://localhost:3000`):
-   `npm run build`
-   `npm start`
+2. Start the server:
+   ```bash
+   npm run dev
+   ```
+3. Open `http://localhost:3000`.
 
+## Run Locally with XAMPP (MySQL / MariaDB)
+
+1. Open **XAMPP Control Panel** and start **MySQL** (port `3306`).
+2. Start VeloRent in XAMPP mode:
+   ```bash
+   npm run dev:xampp
+   ```
+   The server automatically connects to `127.0.0.1:3306` (`root` / empty password) and creates the `velorent` database and tables. You can also import `xampp/velorent.sql` via phpMyAdmin or customize credentials using `xampp/.env.xampp` (see `xampp/README.md`).

@@ -81,25 +81,25 @@ export function sendErrorResponse(res: UnifiedRes, err: unknown): void {
   if (code === 'DB_NOT_CONFIGURED') {
     res.status(503).json({
       error:
-        'Database is not configured on this server. Add MYSQL_HOST/MYSQL_USER/MYSQL_DATABASE (for XAMPP) or TIDB_HOST/TIDB_PORT/TIDB_USER/TIDB_PASSWORD/TIDB_DATABASE to your .env file.',
+        'Database is not configured on this server. Add TIDB_HOST, TIDB_PORT, TIDB_USER, TIDB_PASSWORD, and TIDB_DATABASE (or TIDB_URL) in Vercel Environment Variables.',
     });
     return;
   }
   if (code === 'ER_ACCESS_DENIED_ERROR') {
     res.status(500).json({
-      error: 'Database authentication failed. Check MYSQL_USER/MYSQL_PASSWORD (or TIDB_USER/TIDB_PASSWORD) in your environment variables.',
+      error: 'Database authentication failed. Check MYSQL_USER / MYSQL_PASSWORD (or TIDB_USER / TIDB_PASSWORD) in your environment variables.',
     });
     return;
   }
   if (code === 'ENOTFOUND' || code === 'ECONNREFUSED' || code === 'ETIMEDOUT' || code === 'PROTOCOL_CONNECTION_LOST') {
     res.status(503).json({
-      error: 'Unable to reach the MySQL database host. Make sure XAMPP MySQL/MariaDB is started (or verify TIDB_HOST and port).',
+      error: 'Unable to reach the MySQL database host. Make sure XAMPP MySQL is running on port 3306 (or check your host and port settings).',
     });
     return;
   }
   if (code === 'ER_BAD_DB_ERROR') {
     res.status(500).json({
-      error: 'The configured database name was not found. Check MYSQL_DATABASE or TIDB_DATABASE in your environment variables.',
+      error: 'The configured MySQL database name was not found. Check MYSQL_DATABASE or import xampp/velorent.sql in phpMyAdmin.',
     });
     return;
   }

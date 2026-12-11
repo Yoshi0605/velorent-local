@@ -42,98 +42,38 @@ const PLACEHOLDER_VALUES = new Set([
   'MY_APP_URL',
 ]);
 
-const PASSWORD_PLACEHOLDERS = new Set([
-  'your_tidb_password',
-  'MY_TIDB_PASSWORD',
-]);
-
 function isValidEnvVal(val: string | undefined): val is string {
   if (!val) return false;
   const trimmed = val.trim();
   return Boolean(trimmed) && !PLACEHOLDER_VALUES.has(trimmed);
 }
 
-function isLocalMysqlHost(host: string): boolean {
-  const normalized = host.trim().toLowerCase();
+export function hasTiDBConfig(): boolean {
+  if (isValidEnvVal(process.env.TIDB_URL) || isValidEnvVal(process.env.DATABASE_URL)) {
+    return true;
+  }
   return (
-    normalized === 'localhost' ||
-    normalized === '127.0.0.1' ||
-    normalized === '::1' ||
-    normalized.endsWith('.local')
+    isValidEnvVal(process.env.TIDB_HOST) &&
+    isValidEnvVal(process.env.TIDB_USER) &&
+    isValidEnvVal(process.env.TIDB_PASSWORD)
   );
 }
 
-function getConfiguredHost(): string | undefined {
-  const candidates = [
-    process.env.MYSQL_HOST,
-    process.env.DB_HOST,
-    process.env.TIDB_HOST,
-  ];
-  return candidates.find((v) => isValidEnvVal(v))?.trim();
-}
-
-function getConfiguredUser(): string | undefined {
-  const candidates = [
-    process.env.MYSQL_USER,
-    process.env.DB_USER,
-    process.env.TIDB_USER,
-  ];
-  return candidates.find((v) => isValidEnvVal(v))?.trim();
-}
-
-function getConfiguredPassword(): string {
-  const candidates = [
-    process.env.MYSQL_PASSWORD,
-    process.env.DB_PASSWORD,
-    process.env.TIDB_PASSWORD,
-  ];
-  for (const val of candidates) {
-    if (val !== undefined) {
-      const trimmed = val.trim();
-      if (!PASSWORD_PLACEHOLDERS.has(trimmed)) {
-        return val;
-      }
-    }
-  }
-  return '';
-}
-
-function hasUsablePasswordEnv(): boolean {
-  const candidates = [
-    process.env.MYSQL_PASSWORD,
-    process.env.DB_PASSWORD,
-    process.env.TIDB_PASSWORD,
-  ];
-  return candidates.some(
-    (val) => val !== undefined && !PASSWORD_PLACEHOLDERS.has(val.trim()),
-  );
-}
-
-export function isTiDBConfigured(): boolean {
-  if (
-    isValidEnvVal(process.env.MYSQL_URL) ||
-    isValidEnvVal(process.env.TIDB_URL) ||
-    isValidEnvVal(process.env.DATABASE_URL)
-  ) {
+function hasMysqlConfig(): boolean {
+  if (isValidEnvVal(process.env.MYSQL_URL)) {
     return true;
   }
-  const host = getConfiguredHost();
-  const user = getConfiguredUser();
-  if (!host || !user) return false;
-  if (isLocalMysqlHost(host)) {
-    return true;
-  }
-  return hasUsablePasswordEnv();
+  return isValidEnvVal(process.env.MYSQL_HOST) && isValidEnvVal(process.env.MYSQL_USER);
 }
 
-export function getDatabaseBackendLabel():
-  | 'XAMPP / Local MySQL'
-  | 'TiDB Cloud'
-  | 'SQLite local store' {
-  if (!isTiDBConfigured()) return 'SQLite local store';
-  const opts = resolveMysqlPoolOptions();
-  return isLocalMysqlHost(opts.host) ? 'XAMPP / Local MySQL' : 'TiDB Cloud';
+export function isMysqlConfigured(): boolean {
+  if (process.env.VELORENT_FORCE_XAMPP === '1') {
+    return hasMysqlConfig();
+  }
+  return hasTiDBConfig() || hasMysqlConfig();
 }
+
+export const isTiDBConfigured = isMysqlConfigured;
 
 let mysqlPool: mysql.Pool | null = null;
 let sqliteDb: SqliteDbLike | null = null;
@@ -147,29 +87,13 @@ function sanitizeHost(raw: string): string {
     .replace(/\/.*$/, '');
 }
 
-function resolveSslOption(host: string): { minVersion: 'TLSv1.2'; rejectUnauthorized: boolean } | undefined {
-  const sslFlag = (
-    process.env.MYSQL_SSL ??
-    process.env.DB_SSL ??
-    process.env.TIDB_SSL ??
-    ''
-  )
-    .trim()
-    .toLowerCase();
-
-  if (sslFlag === 'false' || sslFlag === '0' || sslFlag === 'off') {
-    return undefined;
-  }
-  if (sslFlag === 'true' || sslFlag === '1' || sslFlag === 'on') {
-    return { minVersion: 'TLSv1.2' as const, rejectUnauthorized: true };
-  }
-  if (isLocalMysqlHost(host)) {
-    return undefined;
-  }
-  return { minVersion: 'TLSv1.2' as const, rejectUnauthorized: true };
+function isLoopbackHost(host: string): boolean {
+  const lower = host.toLowerCase();
+  return lower === 'localhost' || lower === '127.0.0.1' || lower === '::1';
 }
 
-function resolveMysqlPoolOptions(): {
+export function resolveMysqlPoolOptions(): {
+  provider: 'tidb' | 'mysql';
   host: string;
   port: number;
   user: string;
@@ -177,45 +101,72 @@ function resolveMysqlPoolOptions(): {
   database: string;
   ssl: { minVersion: 'TLSv1.2'; rejectUnauthorized: boolean } | undefined;
 } {
-  const connUrl =
-    process.env.MYSQL_URL?.trim() ||
-    process.env.TIDB_URL?.trim() ||
-    process.env.DATABASE_URL?.trim();
-  if (connUrl && isValidEnvVal(connUrl)) {
-    const parsed = new URL(connUrl);
-    const dbName = decodeURIComponent(parsed.pathname.replace(/^\/+/, '')) || 'velorent';
-    const defaultPort = isLocalMysqlHost(parsed.hostname) ? 3306 : 4000;
+  const forceXampp = process.env.VELORENT_FORCE_XAMPP === '1';
+
+  if (!forceXampp && hasTiDBConfig()) {
+    const ssl =
+      process.env.TIDB_SSL === 'false'
+        ? undefined
+        : { minVersion: 'TLSv1.2' as const, rejectUnauthorized: true };
+
+    const tidbUrl = process.env.TIDB_URL?.trim() || process.env.DATABASE_URL?.trim();
+    if (tidbUrl && isValidEnvVal(tidbUrl)) {
+      const parsed = new URL(tidbUrl);
+      const dbName = decodeURIComponent(parsed.pathname.replace(/^\/+/, '')) || 'Velorent';
+      return {
+        provider: 'tidb',
+        host: parsed.hostname,
+        port: Number(parsed.port || 4000),
+        user: decodeURIComponent(parsed.username),
+        password: decodeURIComponent(parsed.password),
+        database: dbName,
+        ssl,
+      };
+    }
+
     return {
-      host: parsed.hostname,
-      port: Number(parsed.port || defaultPort),
-      user: decodeURIComponent(parsed.username),
-      password: decodeURIComponent(parsed.password),
-      database: dbName,
-      ssl: resolveSslOption(parsed.hostname),
+      provider: 'tidb',
+      host: sanitizeHost(process.env.TIDB_HOST!),
+      port: Number(process.env.TIDB_PORT || 4000),
+      user: process.env.TIDB_USER!.trim(),
+      password: process.env.TIDB_PASSWORD!.trim(),
+      database: (process.env.TIDB_DATABASE || 'Velorent').trim(),
+      ssl,
     };
   }
 
-  const host = sanitizeHost(getConfiguredHost() || '127.0.0.1');
-  const usingLocalVars = Boolean(process.env.MYSQL_HOST?.trim() || process.env.DB_HOST?.trim());
-  const defaultPort = usingLocalVars || isLocalMysqlHost(host) ? 3306 : 4000;
-  const rawPort =
-    process.env.MYSQL_PORT?.trim() ||
-    process.env.DB_PORT?.trim() ||
-    process.env.TIDB_PORT?.trim();
-  const database = (
-    process.env.MYSQL_DATABASE ||
-    process.env.DB_DATABASE ||
-    process.env.TIDB_DATABASE ||
-    (isLocalMysqlHost(host) ? 'velorent' : 'Velorent')
-  ).trim();
+  const mysqlUrl = process.env.MYSQL_URL?.trim();
+  if (mysqlUrl && isValidEnvVal(mysqlUrl)) {
+    const parsed = new URL(mysqlUrl);
+    const host = parsed.hostname;
+    const sslOff =
+      process.env.MYSQL_SSL === 'false' ||
+      (isLoopbackHost(host) && process.env.MYSQL_SSL !== 'true');
+    const dbName = decodeURIComponent(parsed.pathname.replace(/^\/+/, '')) || 'velorent';
+    return {
+      provider: 'mysql',
+      host,
+      port: Number(parsed.port || (isLoopbackHost(host) ? 3306 : 4000)),
+      user: decodeURIComponent(parsed.username),
+      password: decodeURIComponent(parsed.password),
+      database: dbName,
+      ssl: sslOff ? undefined : { minVersion: 'TLSv1.2' as const, rejectUnauthorized: true },
+    };
+  }
+
+  const host = sanitizeHost(process.env.MYSQL_HOST || '127.0.0.1');
+  const sslOff =
+    process.env.MYSQL_SSL === 'false' ||
+    (isLoopbackHost(host) && process.env.MYSQL_SSL !== 'true');
 
   return {
+    provider: 'mysql',
     host,
-    port: Number(rawPort || defaultPort),
-    user: getConfiguredUser() || 'root',
-    password: getConfiguredPassword(),
-    database,
-    ssl: resolveSslOption(host),
+    port: Number(process.env.MYSQL_PORT || 3306),
+    user: (process.env.MYSQL_USER || 'root').trim(),
+    password: (process.env.MYSQL_PASSWORD ?? '').trim(),
+    database: (process.env.MYSQL_DATABASE || 'velorent').trim(),
+    ssl: sslOff ? undefined : { minVersion: 'TLSv1.2' as const, rejectUnauthorized: true },
   };
 }
 
@@ -295,12 +246,12 @@ function stripForUpdate(sql: string): string {
   return sql.replace(/\s+FOR\s+UPDATE\s*;?\s*$/i, '');
 }
 
-const MYSQL_SCHEMA_STATEMENTS = [
+export const MYSQL_SCHEMA_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS users (
     id INT AUTO_INCREMENT PRIMARY KEY,
     first VARCHAR(80) NOT NULL,
     last VARCHAR(80) NOT NULL,
-    email VARCHAR(200) NOT NULL UNIQUE,
+    email VARCHAR(191) NOT NULL UNIQUE,
     password_hash VARCHAR(255) NOT NULL,
     phone VARCHAR(40) NOT NULL DEFAULT '',
     license VARCHAR(60) NOT NULL DEFAULT '',
@@ -633,7 +584,9 @@ async function ensureDatabaseExistsIfMissing(): Promise<void> {
       });
       try {
         const safeDbName = opts.database.replace(/`/g, '');
-        await bootstrapConn.query(`CREATE DATABASE IF NOT EXISTS \`${safeDbName}\``);
+        await bootstrapConn.query(
+          `CREATE DATABASE IF NOT EXISTS \`${safeDbName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`,
+        );
       } finally {
         await bootstrapConn.end();
       }

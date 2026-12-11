@@ -14,14 +14,25 @@ import customersHandler from './api/customers.ts';
 import notificationsHandler from './api/notifications.ts';
 import adminResetHandler from './api/admin-reset.ts';
 import veloBotHandler from './api/velobot.ts';
-import { getDatabaseBackendLabel, ensureSchema } from './server/db.ts';
+import { isMysqlConfigured, resolveMysqlPoolOptions, ensureSchema } from './server/db.ts';
 import type { UnifiedReq, UnifiedRes } from './server/httpAdapter.ts';
-
-dotenv.config({ path: '.env.local' });
-dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+dotenv.config({ path: path.resolve(__dirname, '.env') });
+dotenv.config({ path: path.resolve(__dirname, '.env.local'), override: true });
+
+const isXamppMode = process.argv.includes('--xampp');
+if (isXamppMode) {
+  process.env.VELORENT_FORCE_XAMPP = '1';
+  process.env.MYSQL_HOST ??= '127.0.0.1';
+  process.env.MYSQL_PORT ??= '3306';
+  process.env.MYSQL_USER ??= 'root';
+  process.env.MYSQL_PASSWORD ??= '';
+  process.env.MYSQL_DATABASE ??= 'velorent';
+  process.env.MYSQL_SSL ??= 'false';
+}
 
 function wrapHandler(
   fn: (req: UnifiedReq, res: UnifiedRes) => Promise<void>,
@@ -36,12 +47,7 @@ async function startServer() {
 
   const app = express();
   const port = Number(process.env.PORT || 3000);
-  const distDir = path.resolve(__dirname, 'dist');
-  const hasDistBuild = fs.existsSync(path.join(distDir, 'index.html'));
-  const isProd =
-    process.env.NODE_ENV === 'production' ||
-    process.argv.includes('--prod') ||
-    (process.env.npm_lifecycle_event === 'start' && hasDistBuild);
+  const isProd = process.env.NODE_ENV === 'production';
 
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '15mb' }));
@@ -68,6 +74,7 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
+    const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
     app.get('/{*splat}', (_req, res) => {
       const indexFile = path.join(distDir, 'index.html');
@@ -80,15 +87,23 @@ async function startServer() {
   }
 
   app.listen(port, '0.0.0.0', () => {
-    const backendLabel = getDatabaseBackendLabel();
-    const modeLabel = isProd ? 'production build' : 'dev mode';
-    console.log(
-      `VeloRent server listening on http://localhost:${port} (${modeLabel}, ${backendLabel})`,
-    );
+    let backendLabel = 'SQLite local store';
+    if (isMysqlConfigured()) {
+      const opts = resolveMysqlPoolOptions();
+      const providerLabel = opts.provider === 'tidb' ? 'TiDB Cloud' : 'XAMPP MySQL';
+      backendLabel = `${providerLabel} (${opts.host}:${opts.port}/${opts.database})`;
+    }
+    console.log(`VeloRent server listening on http://localhost:${port} (${backendLabel})`);
   });
 }
 
 startServer().catch((err) => {
+  const code = (err as { code?: string })?.code;
+  if (code === 'ECONNREFUSED') {
+    console.error(
+      '\nCould not connect to MySQL. If you are using XAMPP, open XAMPP Control Panel and start MySQL on port 3306.\n',
+    );
+  }
   console.error('Failed to start VeloRent server:', err);
   process.exit(1);
 });

@@ -12,13 +12,12 @@ import type {
 import {
   clearLegacyClientStorage,
   createEmptyDB,
-} from '../store/velorentStore';
+} from '../utils/rentalHelpers';
 import {
   ApiRequestError,
   apiAdminUpdateCustomer,
   apiChangePassword,
   apiCreateReservation,
-  apiDeleteVehicle,
   apiFetchBootstrap,
   apiLogin,
   apiLogout,
@@ -58,23 +57,11 @@ export function useVeloRentController(onNavigateHome: () => void) {
   const seenNotifIdsRef = useRef<Set<string>>(new Set());
   const baselineCapturedRef = useRef(false);
   const lastUserIdRef = useRef<number | null>(null);
-  const syncChannelRef = useRef<BroadcastChannel | null>(null);
 
-  const notifyOtherTabs = useCallback(() => {
-    try {
-      syncChannelRef.current?.postMessage({ type: 'sync', at: Date.now() });
-    } catch {
-      // ignore BroadcastChannel failures
-    }
-  }, []);
-
-  const syncBootstrap = useCallback(async (broadcast = false): Promise<BootstrapResponse | null> => {
+  const syncBootstrap = useCallback(async (): Promise<BootstrapResponse | null> => {
     try {
       const next = await apiFetchBootstrap();
       setState(next);
-      if (broadcast) {
-        notifyOtherTabs();
-      }
 
       const nextUserId = next.user?.id ?? null;
       if (nextUserId !== lastUserIdRef.current) {
@@ -111,19 +98,11 @@ export function useVeloRentController(onNavigateHome: () => void) {
     } finally {
       setAppReady(true);
     }
-  }, [notifyOtherTabs]);
+  }, []);
 
   useEffect(() => {
     clearLegacyClientStorage();
     void syncBootstrap();
-
-    if (typeof BroadcastChannel !== 'undefined') {
-      const channel = new BroadcastChannel('velorent-live-sync');
-      syncChannelRef.current = channel;
-      channel.onmessage = () => {
-        void syncBootstrap(false);
-      };
-    }
 
     const intervalId = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
@@ -139,8 +118,6 @@ export function useVeloRentController(onNavigateHome: () => void) {
     return () => {
       window.clearInterval(intervalId);
       window.removeEventListener('focus', onFocus);
-      syncChannelRef.current?.close();
-      syncChannelRef.current = null;
     };
   }, [syncBootstrap]);
 
@@ -184,7 +161,7 @@ export function useVeloRentController(onNavigateHome: () => void) {
     async (email: string, password: string, rememberMe = true): Promise<User> => {
       setActionError(null);
       const result = await apiLogin(email, password, rememberMe);
-      await syncBootstrap(true);
+      await syncBootstrap();
       return result.user;
     },
     [syncBootstrap],
@@ -206,7 +183,7 @@ export function useVeloRentController(onNavigateHome: () => void) {
     }): Promise<User> => {
       setActionError(null);
       const result = await apiSignup(payload);
-      await syncBootstrap(true);
+      await syncBootstrap();
       return result.user;
     },
     [syncBootstrap],
@@ -217,7 +194,7 @@ export function useVeloRentController(onNavigateHome: () => void) {
     await apiLogout();
     setPopupNotification(null);
     setLiveNotice(null);
-    await syncBootstrap(true);
+    await syncBootstrap();
     onNavigateHome();
   }, [onNavigateHome, syncBootstrap]);
 
@@ -261,7 +238,7 @@ export function useVeloRentController(onNavigateHome: () => void) {
     }): Promise<Reservation> => {
       setActionError(null);
       const { reservation } = await apiCreateReservation(payload);
-      await syncBootstrap(true);
+      await syncBootstrap();
       return reservation;
     },
     [syncBootstrap],
@@ -279,7 +256,7 @@ export function useVeloRentController(onNavigateHome: () => void) {
     }) => {
       setActionError(null);
       await apiSubmitPayment(payload);
-      await syncBootstrap(true);
+      await syncBootstrap();
     },
     [syncBootstrap],
   );
@@ -289,7 +266,7 @@ export function useVeloRentController(onNavigateHome: () => void) {
       setActionError(null);
       try {
         await apiUpdateReservationStatus({ id: resId, status: 'Cancelled' });
-        await syncBootstrap(true);
+        await syncBootstrap();
       } catch (err) {
         reportError(err, 'Unable to cancel reservation.');
       }
@@ -314,7 +291,7 @@ export function useVeloRentController(onNavigateHome: () => void) {
           driverRating: payload.driverRating,
           comment: payload.comment,
         });
-        await syncBootstrap(true);
+        await syncBootstrap();
       } catch (err) {
         reportError(err, 'Unable to submit review.');
       }
@@ -338,7 +315,7 @@ export function useVeloRentController(onNavigateHome: () => void) {
       setActionError(null);
       try {
         await apiUpdateProfile(updates);
-        await syncBootstrap(true);
+        await syncBootstrap();
       } catch (err) {
         reportError(err, 'Unable to update profile.');
       }
@@ -373,22 +350,9 @@ export function useVeloRentController(onNavigateHome: () => void) {
           summary: `${vehicle.brand} ${vehicle.model} saved and synced.`,
           at: new Date().toLocaleTimeString(),
         });
-        await syncBootstrap(true);
+        await syncBootstrap();
       } catch (err) {
         reportError(err, 'Unable to save vehicle listing.');
-      }
-    },
-    [reportError, syncBootstrap],
-  );
-
-  const handleDeleteVehicle = useCallback(
-    async (vehicleId: number) => {
-      setActionError(null);
-      try {
-        await apiDeleteVehicle(vehicleId);
-        await syncBootstrap(true);
-      } catch (err) {
-        reportError(err, 'Unable to delete vehicle.');
       }
     },
     [reportError, syncBootstrap],
@@ -399,7 +363,7 @@ export function useVeloRentController(onNavigateHome: () => void) {
       setActionError(null);
       try {
         await apiToggleVehicleAvailability(vehicleId);
-        await syncBootstrap(true);
+        await syncBootstrap();
       } catch (err) {
         reportError(err, 'Unable to toggle vehicle availability.');
       }
@@ -422,7 +386,7 @@ export function useVeloRentController(onNavigateHome: () => void) {
           adminNote,
           rejectionReason,
         });
-        await syncBootstrap(true);
+        await syncBootstrap();
       } catch (err) {
         reportError(err, 'Unable to update reservation status.');
       }
@@ -444,7 +408,7 @@ export function useVeloRentController(onNavigateHome: () => void) {
           status,
           rejectionReason,
         });
-        await syncBootstrap(true);
+        await syncBootstrap();
       } catch (err) {
         reportError(err, 'Unable to update payment status.');
       }
@@ -468,7 +432,7 @@ export function useVeloRentController(onNavigateHome: () => void) {
           banReason,
           banRemarks,
         });
-        await syncBootstrap(true);
+        await syncBootstrap();
       } catch (err) {
         reportError(err, 'Unable to update customer access.');
       }
@@ -481,7 +445,7 @@ export function useVeloRentController(onNavigateHome: () => void) {
       setActionError(null);
       try {
         await apiAdminUpdateCustomer({ action: 'role', userId, role });
-        await syncBootstrap(true);
+        await syncBootstrap();
       } catch (err) {
         reportError(err, 'Unable to update user role.');
       }
@@ -498,7 +462,7 @@ export function useVeloRentController(onNavigateHome: () => void) {
           userId,
           status,
         });
-        await syncBootstrap(true);
+        await syncBootstrap();
       } catch (err) {
         reportError(err, 'Unable to verify customer license.');
       }
@@ -509,14 +473,7 @@ export function useVeloRentController(onNavigateHome: () => void) {
   const handleResetBookingsAndCalendar = useCallback(async () => {
     setActionError(null);
     const result = await apiResetRecords('bookings');
-    await syncBootstrap(true);
-    return result;
-  }, [syncBootstrap]);
-
-  const handleResetAllRecords = useCallback(async () => {
-    setActionError(null);
-    const result = await apiResetRecords('all');
-    await syncBootstrap(true);
+    await syncBootstrap();
     return result;
   }, [syncBootstrap]);
 
@@ -547,7 +504,6 @@ export function useVeloRentController(onNavigateHome: () => void) {
     handleUpdateProfile,
     handleChangePassword,
     handleSaveVehicle,
-    handleDeleteVehicle,
     handleToggleVehicleAvailability,
     handleUpdateReservationStatus,
     handleUpdatePaymentStatus,
@@ -555,6 +511,5 @@ export function useVeloRentController(onNavigateHome: () => void) {
     handleUpdateUserRole,
     handleVerifyCustomerLicense,
     handleResetBookingsAndCalendar,
-    handleResetAllRecords,
   };
 }
